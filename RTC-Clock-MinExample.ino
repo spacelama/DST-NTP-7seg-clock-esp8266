@@ -11,7 +11,7 @@
 */
 
 #include <ESP8266WiFi.h>
-#include "boiler-plate.h"
+#include "template.h"
 #include <time.h>                       // time() ctime()
 #include <sys/time.h>                   // struct timeval
 #include <coredecls.h>                  // settimeofday_cb()
