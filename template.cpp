@@ -8,7 +8,7 @@
 #include <ESP8266WebServer.h>
 #include <ESP8266mDNS.h>
 #include <ArduinoOTA.h>
-#include "boiler-plate.h"
+#include "template.h"
 
 String debug = "";
 
