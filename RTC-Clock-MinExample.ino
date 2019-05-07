@@ -23,15 +23,12 @@
 
 ESP8266WebServer server(80);
 
-timeval cbtime;			// when time set callback was called
-bool cbtime_set = false;
-
 timeval tv;
 struct timezone tz;
 timespec tp;
 time_t tnow;
 
-
+time_t tlast_ntp_sync = 0;
 
 // Set to false to display time in 12 hour format, or true to use 24 hour:
 #define TIME_24_HOUR      true
@@ -46,16 +43,15 @@ time_t tnow;
 Adafruit_7segment clockDisplay = Adafruit_7segment();
 RTC_DS1307 rtc = RTC_DS1307();
 
+// Remember where in either a rotary or binary blink pattern we currently are
+int blinkPatternIndex = 0;
+
 // Keep track of the hours, minutes, seconds displayed by the clock.
 // Start off at 0:00:00 as a signal that the time should be read from
 // the DS1307 to initialize it.
 int hours = 0;
 int minutes = 0;
 int seconds = 0;
-
-// Remember if the colon was drawn on the display so it can be blinked
-// on and off every second.
-bool blinkColon = false;
 
 void http_gettime() {
     String content = asctime(localtime(&tnow)); // formated local time
@@ -70,13 +66,51 @@ void http_gettime() {
     server.send(200, "text/html", content+time);
 }
 
-// callback function that is called whenever time is set
-// could potentially be used to update RTC
+// callback function that is called whenever time is set could
+// potentially be used to update RTC.  Looks like it might be called
+// once per hour by default whenever actively synced, but FIXME: want
+// to verify what happens when lose sync and before connection made in
+// first place
 void time_is_set (void)
 {
-    gettimeofday(&cbtime, NULL);
-    cbtime_set = true;
     Serial.println("------------------ settimeofday() was called ------------------");
+    tlast_ntp_sync = time(nullptr);
+}
+
+void rotaryBlink() {
+        // Blink the colon by flipping its value every loop iteration
+        // (which happens every second).
+
+//        blinkColon = !blinkColon;
+//        clockDisplay.drawColon(blinkColon);
+        //000010 ; 0x02 = normal colon
+        //000111 ; 0x07 = normal colon and top left dot
+        //001000 ; 0x08 = bottom left dot
+        //001010 ; 0x0a = normal colon and bottom left dot
+        //001100 ; 0x0c = left colon
+        //001110 ; 0x0e = both colons
+        //010000 ; 0x10 = top right top
+        //010110 ; 0x16 = all but bottom left dot
+        //011110 ; 0x1E = all dots (no, I don't know why 5 1's aren't lit up)
+//        clockDisplay.drawColon(blinkColon,2,0b011110);
+//        clockDisplay.drawColon(!blinkColon,2,0x4);
+
+    Serial.println("Rotatyblink()");
+    blinkPatternIndex++;
+    if (blinkPatternIndex > 3) {
+        blinkPatternIndex = 0;
+    }
+    uint8_t colon_bits = 2<<(blinkPatternIndex);
+    Serial.printf("colon_bits: 0x%x\n",colon_bits);
+    clockDisplay.drawColon(true,2,colon_bits);
+}
+
+void blink() {
+    blinkPatternIndex++;
+    if (blinkPatternIndex > 1) {
+        blinkPatternIndex = 0;
+    }
+    clockDisplay.drawColon(blinkPatternIndex);
 }
 
 void setup_stub() {
@@ -87,14 +121,10 @@ void setup_stub() {
     delay(500);
     } */
 
-    // set function to call when time is set
-    // is called by NTP code when NTP is used
-    settimeofday_cb(time_is_set);
-
     // set time from RTC
     // Normally you would read the RTC to eventually get a current UTC time_t
     // this is faked for now.
-    time_t rtc_time_t = 1541267183; // fake RTC time for now
+    time_t rtc_time_t = 46800; // fake RTC time for now
 
     timezone tz = { 0, 0};
     timeval tv = { rtc_time_t, 0};
@@ -110,6 +140,10 @@ void setup_stub() {
     // be set to zero to disable it.
     settimeofday(&tv, &tz);
 
+    // set function to call when time is set
+    // is called by NTP code when NTP is used
+    settimeofday_cb(time_is_set);
+
     // set up TZ string to use a POSIX/gnu TZ string for local timezone
     // TZ string information:
     // https://www.gnu.org/software/libc/manual/html_node/TZ-Variable.html
@@ -124,7 +158,7 @@ void setup_stub() {
     // configTime(tzoffset, dstflg, "ntp-server1", "ntp-server2", "ntp-server3");
     // set both timezone offet and dst parameters to zero 
     // and get real timezone & DST support by using a TZ string
-    configTime(0, 0, "pool.ntp.org");
+    configTime(0, 0, "au.pool.ntp.org");
 
     // don't wait, observe time changing when ntp timestamp is received
 
@@ -182,12 +216,14 @@ void loop_stub()
     gettimeofday(&tv, &tz);
     clock_gettime(0, &tp); // also supported by esp8266 code
     tnow = time(nullptr);
+    bool fast_blink = false;
 
     // localtime / gmtime every second change
     static time_t lastv = 0;
-    if (lastv != tv.tv_sec)
-    {
-        lastv = tv.tv_sec;
+    if ((tlast_ntp_sync == 0 || (tnow - tlast_ntp_sync > 86400))) {
+        fast_blink=true;
+    }
+    if (lastv != tv.tv_sec) {
 #if 1
         printf("tz_minuteswest: %d, tz_dsttime: %d\n", tz.tz_minuteswest, tz.tz_dsttime);
         printf("gettimeofday() tv.tv_sec : %ld\n", lastv);
@@ -270,27 +306,26 @@ void loop_stub()
             }
         }
 
-        // Blink the colon by flipping its value every loop iteration
-        // (which happens every second).
-        blinkColon = !blinkColon;
-//        clockDisplay.drawColon(blinkColon);
-        //000010 ; 0x02 = normal colon
-        //000111 ; 0x07 = normal colon and top left dot
-        //001000 ; 0x08 = bottom left dot
-        //001010 ; 0x0a = normal colon and bottom left dot
-        //001100 ; 0x0c = left colon
-        //001110 ; 0x0e = both colons
-        //010000 ; 0x10 = top right top
-        //010110 ; 0x16 = all but bottom left dot
-        //011110 ; 0x1E = all dots (no, I don't know why 5 1's aren't lit up)
-        clockDisplay.drawColon(blinkColon,2,0b011110);
-//        clockDisplay.drawColon(!blinkColon,2,0x4);
-
+        if ((tlast_ntp_sync == 0 || (tnow - tlast_ntp_sync > 86400))) {
+            // Fast blink already handled outside of loop
+        } else if (tnow - tlast_ntp_sync > 3600) {
+            rotaryBlink();
+        } else {
+            blink();
+        }
+    }
+    if (fast_blink) {
+        rotaryBlink();
+    }
+    if (fast_blink || (lastv != tv.tv_sec)) {
+        lastv = tv.tv_sec;
         // Now push out to the display the new values that were set above.
         clockDisplay.writeDisplay();
 
         // Loop code is finished, it will jump back to the start of the loop
         // function again!
     }
+    
+    
     delay(100);
 }
