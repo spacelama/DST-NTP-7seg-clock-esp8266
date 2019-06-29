@@ -35,6 +35,8 @@ int led_range = 100;
 
 extern void setup_stub();
 extern void loop_stub();
+extern String http_uptime_stub();
+extern String handleRoot_stub();
 
 /********************************************************
 /*  Debug Print                                         *
@@ -121,6 +123,8 @@ void http_uptime() {
     content += "Template version: " + String("FIXME") + "\n";
     content += "Code version: " + String("FIXME") + "\n";
 
+    content += http_uptime_stub();
+
     content += debug; debug="";
     server.send(200, "text/html", content);
 }
@@ -143,7 +147,8 @@ void http_uptime() {
 
 //FIXME: might want to remove this
 void handleRoot() {
-    String message = "";
+    String message = handleRoot_stub();
+
     server.send(200, "text/html", message);
 }
 
@@ -369,5 +374,12 @@ void loop() {
     ArduinoOTA.handle();
     delay(1);
     loop_stub();
+
+    // FIXME: dealing with crashes:
+    // esp8266/doc/faq/a02-my-esp-crashes.rst
+    //       Instrumenting the code with the OOM debug option and calls to
+    //       ``ESP.getFreeHeap()`` / ``ESP.getHeapFragmentation()`` /
+    //       ``ESP.getMaxFreeBlockSize()`` will help the process of finding memory issues.
+
 }
 

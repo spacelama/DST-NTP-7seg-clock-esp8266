@@ -53,6 +53,17 @@ int hours = 0;
 int minutes = 0;
 int seconds = 0;
 
+int direction = 0;
+int count_h = 0;
+int count_m = 0;
+int count_s = 0;
+
+String text;
+
+String handleRoot_stub() {
+    return "";
+}
+
 void http_gettime() {
     String content = asctime(localtime(&tnow)); // formated local time
 
@@ -64,6 +75,63 @@ void http_gettime() {
             now->tm_hour,now->tm_min,now->tm_sec);
     
     server.send(200, "text/html", content+time);
+}
+
+void http_setbright() {
+    String content;
+    uint8_t bright=255;
+    if(server.hasArg("bright")) {
+        bright = server.arg("bright").toInt();
+    }
+    clockDisplay.setBrightness(bright);
+    content="Setting brightness to: "+String(bright)+"\n";;
+    server.send(200, "text/html", content);
+}
+
+void http_count() {
+    char content[80]="";
+    int time=0;
+    char *direction_str;
+    if(server.hasArg("down")) {
+        time = server.arg("down").toInt();
+        direction = -1;
+        direction_str = "down";
+    } else if(server.hasArg("up")) {
+        time = server.arg("up").toInt();
+        direction = 1;
+        direction_str = "up";
+    } else {
+        server.send(200, "text/html", "No up or down parameter in sec supplied\n");
+        return;
+    }
+
+    count_h = time / 3600;
+    count_m = (time / 60) % 60;
+    count_s = time % 60;
+
+    snprintf(content,80,"Setting count%s to: %02d:%02d:%02d\n", direction_str, count_h,count_m,count_s);
+    server.send(200, "text/html", content);
+}
+
+void http_clear() {
+    String content;
+    direction = 0;
+    count_h = count_m = count_s = 0;
+    text = "";
+    content="Clearing custom displays\n";;
+    server.send(200, "text/html", content);
+}
+
+void http_settext() {
+    String content;
+    if(server.hasArg("text")) {
+        text = server.arg("text");
+    } else {
+        server.send(200, "text/html", "No text parameter supplied\n");
+        return;
+    }
+    content="Setting text to: "+text+"\n";
+    server.send(200, "text/html", content);
 }
 
 // callback function that is called whenever time is set could
@@ -111,6 +179,10 @@ void blink() {
         blinkPatternIndex = 0;
     }
     clockDisplay.drawColon(blinkPatternIndex);
+}
+
+String http_uptime_stub() {
+    return "";
 }
 
 void setup_stub() {
@@ -172,6 +244,10 @@ void setup_stub() {
 //  }
 
     server.on("/time", http_gettime);
+    server.on("/count", http_count);
+    server.on("/clear", http_clear);
+    server.on("/settext", http_settext);
+    server.on("/bright", http_setbright);
 
     // Setup the display.
     clockDisplay.begin(DISPLAY_ADDRESS);
@@ -246,6 +322,7 @@ void loop_stub()
         struct tm *now = localtime(&tnow);
         hours = now->tm_hour;
         minutes  = now->tm_min;
+        seconds  = now->tm_sec;
 
         // Loop function runs over and over again to implement the clock logic.
   
@@ -277,41 +354,111 @@ void loop_stub()
         // Show the time on the display by turning it into a numeric
         // value, like 3:30 turns into 330, by multiplying the hour by
         // 100 and then adding the minutes.
-        int displayValue = hours*100 + minutes;
+        int displayValue;
+        int custom_display = false;
 
-        // Do 24 hour to 12 hour format conversion when required.
-        if (!TIME_24_HOUR) {
-            // Handle when hours are past 12 by subtracting 12 hours (1200 value).
-            if (hours > 12) {
-                displayValue -= 1200;
+        // first work out whether we need to increment/decrement a timer
+        if (direction != 0) {
+            count_s += direction;
+            if (count_s >= 60) {
+                count_s=0;
+                count_m++;
             }
-            // Handle hour 0 (midnight) being shown as 12.
-            else if (hours == 0) {
-                displayValue += 1200;
+            if (count_m >= 60) {
+                count_m=0;
+                count_h++;
             }
-        }
-
-        // Now print the time value to the display.
-        clockDisplay.print(displayValue, DEC);
-
-        // Add zero padding when in 24 hour mode and it's midnight.
-        // In this case the print function above won't have leading 0's
-        // which can look confusing.  Go in and explicitly add these zeros.
-        if (TIME_24_HOUR && hours == 0) {
-            // Pad hour 0.
-            clockDisplay.writeDigitNum(1, 0);
-            // Also pad when the 10's minute is 0 and should be padded.
-            if (minutes < 10) {
-                clockDisplay.writeDigitNum(3, 0);
+            if (count_s < 0) {
+                count_s=59;
+                count_m--;
+            }
+            if (count_m < 0) {
+                count_m=59;
+                count_h--;
+            }
+            if (count_h < 0) { // time to reset
+                count_h = count_m = count_s = direction = 0;
             }
         }
+        //then work out whether to display it (alternate every 2
+        //seconds between clock and countdown/text)
+        if (seconds % 8 >= 4) {
+            if (direction) {
+                displayValue = count_m * 100 + count_s; // discard hh for now...
 
-        if ((tlast_ntp_sync == 0 || (tnow - tlast_ntp_sync > 86400))) {
-            // Fast blink already handled outside of loop
-        } else if (tnow - tlast_ntp_sync > 3600) {
-            rotaryBlink();
-        } else {
-            blink();
+                clockDisplay.print(displayValue, DEC);
+                custom_display = true;
+
+                fast_blink = false;
+                uint8_t colon_bits = 0x0E;
+                clockDisplay.drawColon(true,2,colon_bits);
+            } else if (text != "") {
+                for (int i=0;i<4;i++) {
+                    int d=i;
+                    if (d>1) {
+                        d++;
+                    }
+                    char c=text[i];
+                    uint8_t enc=0;
+                    switch (c) {
+                      case 'a': enc=0x77; break;
+                      case 'b': enc=0x7c; break;
+                      case 'c': enc=0x39; break;
+                      case 'd': enc=0x5e; break;
+                      case 'e': enc=0x79; break;
+                      case 'f': enc=0x71; break;
+                      case 'g': enc=0x3d; break;
+                      case 'i': enc=0x06; break;
+                      case 'l': enc=0x38; break;
+                      case 'o': enc=0x3f; break;
+                      case 'w': enc=0x4f; break;
+                    }
+                    clockDisplay.writeDigitRaw(d, enc);
+                }
+                custom_display = true;
+
+                fast_blink = false;
+                uint8_t colon_bits = 0x0E;
+                clockDisplay.drawColon(true,2,colon_bits);
+            }
+        }
+        if (!custom_display) {
+            displayValue = hours*100 + minutes;
+
+            // Do 24 hour to 12 hour format conversion when required.
+            if (!TIME_24_HOUR) {
+                // Handle when hours are past 12 by subtracting 12 hours (1200 value).
+                if (hours > 12) {
+                    displayValue -= 1200;
+                }
+                // Handle hour 0 (midnight) being shown as 12.
+                else if (hours == 0) {
+                    displayValue += 1200;
+                }
+            }
+
+            // Now print the time value to the display.
+            clockDisplay.print(displayValue, DEC);
+
+            // Add zero padding when in 24 hour mode and it's midnight.
+            // In this case the print function above won't have leading 0's
+            // which can look confusing.  Go in and explicitly add these zeros.
+            if (TIME_24_HOUR && hours == 0) {
+                // Pad hour 0.
+                clockDisplay.writeDigitNum(1, 0);
+                // Also pad when the 10's minute is 0 and should be padded.
+                if (minutes < 10) {
+                    clockDisplay.writeDigitNum(3, 0);
+                }
+            }
+
+            if ((tlast_ntp_sync == 0 || (tnow - tlast_ntp_sync > 86400))) {
+                // Fast blink already handled outside of loop
+            } else if (tnow - tlast_ntp_sync > 3600) {
+                rotaryBlink();
+            } else {
+                blink();
+            }
         }
     }
     if (fast_blink) {
