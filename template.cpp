@@ -8,27 +8,43 @@
 #include <ESP8266WebServer.h>
 #include <ESP8266mDNS.h>
 #include <ArduinoOTA.h>
+#include <Syslog.h>
+#include "AsyncPing.h"
 #include "template.h"
 
 String debug = "";
 
+String TEMPLATE_VERSION = "$Revision: 1.4 $";
+extern String CODE_VERSION;
+
 #if defined(_SSID)
-String ssid              = _SSID;
+String ssid[2]           = { _SSID, _SSID2};
 String password          = _PWD;
 String ota_password      = _OTA_PWD;
-String syslog            = _SYSLOG;
+String SYSLOG_SERVER     = _SYSLOG;
 
 String hostname          = _HOSTNAME;
 #else
-String ssid              = "*************";  //  your network SSID (name)
+String ssid[2]           = { "*************", "*************"};  //  your network SSID (name) and second fallback network SSID (name)
 String password          = "********";       // your network password
 String ota_password      = "********";
-String syslog            = "********";       // your syslog server name/address
+String SYSLOG_SERVER     = "********";       // your syslog server name/address
 
 String hostname          = "********";
 #endif
 
+#define SYSLOG_PORT 514
+
+int wifi_index=0;
+int triggered_wifi_failover=0;
 extern ESP8266WebServer server;
+
+AsyncPing Ping;
+
+// A UDP instance to let us send and receive packets over UDP
+WiFiUDP udpClient;
+
+Syslog syslog(udpClient, SYSLOG_SERVER.c_str(), SYSLOG_PORT, hostname.c_str(), hostname.c_str(), LOG_KERN, SYSLOG_PROTO_BSD);
 
 int ONBOARD_LED_PIN = LED_BUILTIN;
 int led_range = 100;
@@ -120,12 +136,17 @@ void http_uptime() {
     content += "Memory: " + String(ESP.getFreeHeap()) + "\n";
     content += "Hostname: " + hostname + "\n";
 
-    content += "Template version: " + String("FIXME") + "\n";
-    content += "Code version: " + String("FIXME") + "\n";
+    content += "Template version: " + TEMPLATE_VERSION + "\n";
+    content += "Code version: " + CODE_VERSION + "\n";
 
     content += http_uptime_stub();
 
     content += debug; debug="";
+    server.send(200, "text/html", content);
+}
+
+void http_wifi() {
+    String content = "wifi: " + String(wifi_index) + " " + ssid[wifi_index] + "\n";
     server.send(200, "text/html", content);
 }
 
@@ -167,6 +188,26 @@ void handleNotFound(){
     }
     server.send(404, "text/plain", message);
     digitalWrite(ONBOARD_LED_PIN, 0);
+}
+
+void trigger_wifi_failover() {
+    triggered_wifi_failover=1;
+    if (++wifi_index > 1) {
+        wifi_index=0;
+    }
+    syslog.logf(LOG_WARNING, "Failing over to wifi index %i %s", wifi_index, ssid[wifi_index].c_str());
+}
+
+void http_trigger_wifi_failover() {
+    trigger_wifi_failover();
+    String content = "Failing over to wifi index " + String(wifi_index) + " " + ssid[wifi_index] + "\n";
+    server.send(200, "text/html", content);
+}
+
+void execute_wifi_failover() {
+    triggered_wifi_failover=0;
+    WiFi.begin(ssid[wifi_index], password);
+    syslog.logf(LOG_WARNING, "Failed over to wifi index %i %s", wifi_index, ssid[wifi_index].c_str());
 }
 
 int getArgValue(String name)
@@ -281,7 +322,7 @@ void setup(void){
     WiFi.onEvent(eventWiFi);      // Handle WiFi event
 
     WiFi.mode(WIFI_STA);
-    WiFi.begin(ssid, password);
+    WiFi.begin(ssid[0], password);
 
     Serial.println("");
 
@@ -293,7 +334,7 @@ void setup(void){
 
     Serial.println("");
     Serial.print("Connected to ");
-    Serial.println(ssid);
+    Serial.println(ssid[0]);
     Serial.print("IP address: ");
     Serial.println(WiFi.localIP());
 
@@ -317,6 +358,10 @@ void setup(void){
     server.on("/", handleRoot);
 
     server.on("/uptime", http_uptime);
+
+    server.on("/wifi", http_wifi);
+
+    server.on("/failover_wifi", http_trigger_wifi_failover);
 
     server.onNotFound(handleNotFound);
 
@@ -362,18 +407,53 @@ void setup(void){
     /* setup the OTA server */
     ArduinoOTA.begin();
 
+    /* Setup the pings */
+    Ping.on(true,[](const AsyncPingResponse& response){
+        IPAddress addr(response.addr); //to prevent with no const toString() in 2.3.0
+        if (response.answer)
+            Serial.printf("%d bytes from %s: icmp_seq=%d ttl=%d time=%d ms\n", response.size, addr.toString().c_str(), response.icmp_seq, response.ttl, response.time);
+        else
+            Serial.printf("no answer yet for %s icmp_seq=%d\n", addr.toString().c_str(), response.icmp_seq);
+        return false; //do not stop
+      });
+    Ping.on(false,[](const AsyncPingResponse& response){
+        IPAddress addr(response.addr); //to prevent with no const toString() in 2.3.0
+        Serial.printf("total answer from %s sent %d received %d time %d ms\n",addr.toString().c_str(),response.total_sent,response.total_recv,response.total_time);
+        if (response.mac)
+            Serial.printf("detected eth address " MACSTR "\n",MAC2STR(response.mac->addr));
+        if (response.total_recv < 1) {
+            trigger_wifi_failover();
+        }
+        return true;
+      });
+
 //    ledBright(1);  // WARNING: don't leave led at analogue value for length of time, since led strip doesn't like it even when it's operating on another pin.  Timing?
     digitalWrite(ONBOARD_LED_PIN, 1);
     Serial.println("Booted");
 
     setup_stub();
+    Serial.println("Ready!");
 }
 
+int last_ping_time=millis();
 void loop() {
+    if (triggered_wifi_failover) {
+        execute_wifi_failover();
+    }
+
     server.handleClient();
     ArduinoOTA.handle();
-    delay(1);
+    delay(1);  // FIXME: find a generic way of doing this.  yield() wasn't always reliable
     loop_stub();
+
+    if (millis()/1000 - last_ping_time > 10) {
+        if (WiFi.status() != WL_CONNECTED) {
+            trigger_wifi_failover();
+        } else {
+            Ping.begin(WiFi.gatewayIP());
+        }
+        last_ping_time=millis()/1000;
+    }
 
     // FIXME: dealing with crashes:
     // esp8266/doc/faq/a02-my-esp-crashes.rst
