@@ -8,13 +8,13 @@
 #include <ESP8266WebServer.h>
 #include <ESP8266mDNS.h>
 #include <ArduinoOTA.h>
-#include <Syslog.h>
+#include "Syslog.h"
 #include "AsyncPing.h"
 #include "template.h"
 
 String debug = "";
 
-String TEMPLATE_VERSION = "$Revision: 1.4 $";
+String TEMPLATE_VERSION = "$Revision: 1.5 $";
 extern String CODE_VERSION;
 
 #if defined(_SSID)
@@ -37,6 +37,9 @@ String hostname          = "********";
 
 int wifi_index=0;
 int triggered_wifi_failover=0;
+int wifi_failover_count=0;
+const int wifi_failover_threshold=2;
+int last_ping_time;
 extern ESP8266WebServer server;
 
 AsyncPing Ping;
@@ -118,6 +121,11 @@ void reboot(void) {
     ESP.restart(); //FIXME: pullup resistor to GPIO0: https://github.com/esp8266/Arduino/issues/1017
 }
 
+void http_reboot() {
+    server.send(200, "text/plain", "Rebooting...");
+
+    reboot();
+}
 
 void http_uptime() {
     int uptime = millis()/1000;
@@ -134,20 +142,26 @@ void http_uptime() {
     // https://www.reddit.com/r/esp8266/wiki/faq
     String content = "Uptime: " +  String(uptime) + " (" + String(days) + " days " + String(hours) + ":" + String(minutes) + ":" + String(seconds) + ")\n";
     content += "Memory: " + String(ESP.getFreeHeap()) + "\n";
+    content += "Heap Fragmentation: " + String(ESP.getHeapFragmentation()) + "\n";
+    content += "Max Free Block: " + String(ESP.getMaxFreeBlockSize()) + "\n";
     content += "Hostname: " + hostname + "\n";
 
     content += "Template version: " + TEMPLATE_VERSION + "\n";
     content += "Code version: " + CODE_VERSION + "\n";
 
-    content += http_uptime_stub();
+    String message=http_uptime_stub();
+
+    if (message != "NA") {
+        content += message;
+    }
 
     content += debug; debug="";
-    server.send(200, "text/html", content);
+    server.send(200, "text/plain", content);
 }
 
 void http_wifi() {
     String content = "wifi: " + String(wifi_index) + " " + ssid[wifi_index] + "\n";
-    server.send(200, "text/html", content);
+    server.send(200, "text/plain", content);
 }
 
 /* void webserver() { */
@@ -169,8 +183,9 @@ void http_wifi() {
 //FIXME: might want to remove this
 void handleRoot() {
     String message = handleRoot_stub();
-
-    server.send(200, "text/html", message);
+    if (message != "NA") {
+        server.send(200, "text/html", message);
+    }
 }
 
 void handleNotFound(){
@@ -191,20 +206,35 @@ void handleNotFound(){
 }
 
 void trigger_wifi_failover() {
+    Serial.println("Trigger wifi failover");
     triggered_wifi_failover=1;
+    wifi_failover_count=0;
     if (++wifi_index > 1) {
         wifi_index=0;
     }
     syslog.logf(LOG_WARNING, "Failing over to wifi index %i %s", wifi_index, ssid[wifi_index].c_str());
 }
 
+void increment_wifi_failover() {
+    if (++wifi_failover_count > wifi_failover_threshold) {
+        trigger_wifi_failover();
+    }
+}
+
+void decrement_wifi_failover() {
+    if (wifi_failover_count > 0) { 
+        wifi_failover_count--;
+    }
+}
+
 void http_trigger_wifi_failover() {
     trigger_wifi_failover();
     String content = "Failing over to wifi index " + String(wifi_index) + " " + ssid[wifi_index] + "\n";
-    server.send(200, "text/html", content);
+    server.send(200, "text/plain", content);
 }
 
 void execute_wifi_failover() {
+    Serial.println("Execute wifi failover");
     triggered_wifi_failover=0;
     WiFi.begin(ssid[wifi_index], password);
     syslog.logf(LOG_WARNING, "Failed over to wifi index %i %s", wifi_index, ssid[wifi_index].c_str());
@@ -359,6 +389,9 @@ void setup(void){
 
     server.on("/uptime", http_uptime);
 
+    server.on("/reboot", http_reboot);
+    server.on("/reset", http_reboot);
+
     server.on("/wifi", http_wifi);
 
     server.on("/failover_wifi", http_trigger_wifi_failover);
@@ -422,11 +455,14 @@ void setup(void){
         if (response.mac)
             Serial.printf("detected eth address " MACSTR "\n",MAC2STR(response.mac->addr));
         if (response.total_recv < 1) {
-            trigger_wifi_failover();
+            increment_wifi_failover();
+        } else {
+            decrement_wifi_failover();
         }
         return true;
       });
 
+    last_ping_time=millis();
 //    ledBright(1);  // WARNING: don't leave led at analogue value for length of time, since led strip doesn't like it even when it's operating on another pin.  Timing?
     digitalWrite(ONBOARD_LED_PIN, 1);
     Serial.println("Booted");
@@ -435,7 +471,6 @@ void setup(void){
     Serial.println("Ready!");
 }
 
-int last_ping_time=millis();
 void loop() {
     if (triggered_wifi_failover) {
         execute_wifi_failover();
@@ -446,13 +481,13 @@ void loop() {
     delay(1);  // FIXME: find a generic way of doing this.  yield() wasn't always reliable
     loop_stub();
 
-    if (millis()/1000 - last_ping_time > 10) {
+    if ((millis() - last_ping_time)/1000 > 60) {
         if (WiFi.status() != WL_CONNECTED) {
-            trigger_wifi_failover();
+            increment_wifi_failover();
         } else {
             Ping.begin(WiFi.gatewayIP());
         }
-        last_ping_time=millis()/1000;
+        last_ping_time=millis();
     }
 
     // FIXME: dealing with crashes:
