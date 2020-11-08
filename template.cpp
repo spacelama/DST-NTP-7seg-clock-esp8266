@@ -14,7 +14,7 @@
 
 String debug = "";
 
-String TEMPLATE_VERSION = "$Revision: 1.5 $";
+String TEMPLATE_VERSION = "$Revision: 1.6 $";
 extern String CODE_VERSION;
 
 #if defined(_SSID)
@@ -122,8 +122,10 @@ void reboot(void) {
 }
 
 void http_reboot() {
-    server.send(200, "text/plain", "Rebooting...");
-
+//    server.send(200, "text/plain", "Rebooting...\n");
+    server.sendHeader("Location", "/",true);   //Redirect to our html web page  
+    server.send(302, "text/plain","Rebooting...\n");
+    delay(100);
     reboot();
 }
 
@@ -145,9 +147,11 @@ void http_uptime() {
     content += "Heap Fragmentation: " + String(ESP.getHeapFragmentation()) + "\n";
     content += "Max Free Block: " + String(ESP.getMaxFreeBlockSize()) + "\n";
     content += "Hostname: " + hostname + "\n";
+    content += "Compiled: " + String(__DATE__) + " " + String(__TIME__) + "\n";
 
     content += "Template version: " + TEMPLATE_VERSION + "\n";
     content += "Code version: " + CODE_VERSION + "\n";
+    content += "wifi: " + String(wifi_index) + " " + ssid[wifi_index] + "\n";
 
     String message=http_uptime_stub();
 
