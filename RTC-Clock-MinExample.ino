@@ -28,7 +28,7 @@
 #include "Adafruit_LEDBackpack.h"
 #include <ESP8266WebServer.h>
 
-String CODE_VERSION = "$Revision: 1.7 $";
+String CODE_VERSION = "$Revision: 1.8 $";
 ESP8266WebServer server(80);
 
 // "TZ_" macros follow DST change across seasons without source code change
@@ -192,7 +192,7 @@ void rotaryBlink() {
     }
     uint8_t colon_bits = 2<<(blinkPatternIndex);
     Serial.printf("colon_bits: 0x%x\n",colon_bits);
-    clockDisplay.drawColon(true,2,colon_bits);
+    clockDisplay.writeDigitRaw(2,colon_bits);
 }
 
 void blink() {
@@ -263,6 +263,16 @@ void setup_stub() {
     // set both timezone offet and dst parameters to zero 
     // and get real timezone & DST support by using a TZ string
     configTime(MYTZ, "au.pool.ntp.org");
+
+    // A summary of the NTP/TZ situtation can be found in this comment here: https://www.reddit.com/r/esp8266/comments/jm35k9/clock_project_automatically_adjusts_for_day_light/gassnzj/
+    // const char* TZ_INFO = "GMT+0BST-1,M3.5.0/01:00:00,M10.5.0/02:00:00";
+    // const char* ntpServer = "uk.pool.ntp.org";
+    // configTime(0, 0, ntpServer);
+    // setenv("TZ", TZ_INFO, 1);
+    // tzset();
+    //
+    // NTP tz_info for your location can be found here: https://remotemonitoringsystems.ca/time-zone-abbreviations.php or in TZ.h
+
 
     // don't wait, observe time changing when ntp timestamp is received
 
@@ -423,7 +433,7 @@ void loop_stub()
 
                 fast_blink = false;
                 uint8_t colon_bits = 0x0E;
-                clockDisplay.drawColon(true,2,colon_bits);
+                clockDisplay.writeDigitRaw(2,colon_bits);
             } else if (text != "") {
                 for (int i=0;i<4;i++) {
                     int d=i;
@@ -451,7 +461,7 @@ void loop_stub()
 
                 fast_blink = false;
                 uint8_t colon_bits = 0x0E;
-                clockDisplay.drawColon(true,2,colon_bits);
+                clockDisplay.writeDigitRaw(2,colon_bits);
             }
         }
         if (!custom_display) {
