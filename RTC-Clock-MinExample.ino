@@ -28,7 +28,7 @@
 #include "Adafruit_LEDBackpack.h"
 #include <ESP8266WebServer.h>
 
-String CODE_VERSION = "$Revision: 1.8 $";
+String CODE_VERSION = "$Revision: 1.9 $";
 ESP8266WebServer server(80);
 
 // "TZ_" macros follow DST change across seasons without source code change
@@ -92,10 +92,6 @@ int count_s = 0;
 //}
 
 String text;
-
-String handleRoot_stub() {
-    return "";
-}
 
 void http_gettime() {
     String content = asctime(localtime(&tnow)); // formated local time
@@ -285,6 +281,7 @@ void setup_stub() {
 //    Serial.print(".");
 //  }
 
+    server.on("/", http_gettime);
     server.on("/time", http_gettime);
     server.on("/count", http_count);
     server.on("/clear", http_clear);
